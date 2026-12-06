@@ -1,12 +1,4 @@
-"""imsic 的行为测试台：测试台直接驱中断文件那一页与给核的 CSR 口，不带核。判据见 notes/规范对照/imsic.md。
-
-一，控制口：写号置位；0、64、1000 不是实现的号，不改状态；最大号 63 收得下；大端口忽略；
-    非整字、不对齐的访问答错不改状态；整页读恒 0。
-二，号小者胜；阈值 P 让 P 与更大的号不算。
-三，eidelivery 只管 meip，不管 topei；WARL 只收 0 与 1（在 0 时写 7，存布尔的实现照收就会变成 1）。
-四，领取清的是这一拍报的号；同拍新到的号在清之后置上，同号同拍到达不丢。
-五，保留的选择号读 0 写忽略；eip0 第 0 位与 63 个号之外的 eip2 恒 0。
-"""
+"""imsic behavior testbench generator."""
 import json
 import pathlib
 import sys
@@ -15,15 +7,30 @@ out = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else ".")
 out.mkdir(parents=True, exist_ok=True)
 cfg = json.loads(sys.argv[2]) if len(sys.argv) > 2 else {}
 label = cfg.get("label", "")
+k = cfg.get("knobs", {})
+ids = int(k.get("ids", 63))
+plic_bypass = bool(k.get("plicBypass", False))
 
-verdict = ("writes to seteipnum_le set only implemented identities, other accesses leave state alone and read zero, "
-           "the lowest pending and enabled identity below the threshold is reported, eidelivery gates only meip and "
-           "keeps illegal values out, a claim clears the identity reported in the same cycle without losing one that "
-           "arrives with it, and reserved selects and bits read zero")
+top_word = ids // 32
+oob_word = top_word + 1
+top_eip_sel = f"8'h{0x80 + top_word:02X}"
+top_eie_sel = f"8'h{0xC0 + top_word:02X}"
+oob_eip_sel = f"8'h{0x80 + oob_word:02X}"
+top_val = f"32'h{(ids << 16) | ids:08X}"
+
+bypass_check = ("""
+    cw(8'h70, 32'h4000_0000);
+    cr(8'h70); chk("eidelivery accepts 0x40000000 when plicBypass=True", rv, 32'h4000_0000);
+    chk("meip stays low in plicBypass mode", zeroExtend(pack(d.hart.meip)), 0);
+    cw(8'h70, 0);
+""" if plic_bypass else """
+    cw(8'h70, 32'h4000_0000);
+    cr(8'h70); chk("eidelivery rejects 0x40000000 when plicBypass=False", rv, 0);
+""")
+
+verdict = f"ids={ids} plicBypass={plic_bypass}"
 
 TEMPLATE = r'''package Imsic@L@Tb;
-
-// 由 htest/mkimsictb.py 生成，勿手改
 
 import StmtFSM::*;
 import RegIf::*;
@@ -31,7 +38,7 @@ import Imsic::*;
 
 (* synthesize *)
 module mkImsic@L@Tb(Empty);
-  ImsicIfc#(12, 32) d <- mkImsic(ImsicCfg { none: ? });
+  ImsicIfc#(12, 32) d <- mkImsic(ImsicCfg { ids: @IDS@, plicBypass: @BYPASS@ });
 
   Reg#(Bit#(32)) rv      <- mkReg(0);
   Reg#(Bool)     lastErr <- mkReg(False);
@@ -65,13 +72,13 @@ module mkImsic@L@Tb(Empty);
     mm(12'h000, 5, 4'hF);
     cr(8'h80);  chk("seteipnum_le 5 sets bit 5 of eip0", rv, 32'h20);
     mm(12'h000, 0, 4'hF);
-    mm(12'h000, 64, 4'hF);
+    mm(12'h000, @IDS_PLUS_1@, 4'hF);
     mm(12'h000, 1000, 4'hF);
-    cr(8'h80);  chk("identities 0, 64 and 1000 are not implemented and leave eip0 alone", rv, 32'h20);
-    cr(8'h81);  chk("eip1 after the invalid writes", rv, 0);
-    mm(12'h000, 63, 4'hF);
-    cr(8'h81);  chk("identity 63, the largest implemented, is accepted", rv, 32'h8000_0000);
-    cw(8'h81, 0);
+    cr(8'h80);  chk("invalid identities leave eip0 alone", rv, 32'h20);
+    cr(@TOP_EIP_SEL@); chk("top eip word after invalid writes", rv, 0);
+    mm(12'h000, @IDS@, 4'hF);
+    cr(@TOP_EIP_SEL@); chk("top identity accepted", rv, 32'h8000_0000);
+    cw(@TOP_EIP_SEL@, 0);
     mm(12'h004, 7, 4'hF);
     cr(8'h80);  chk("seteipnum_be is ignored on a little-endian system", rv, 32'h20);
     mm(12'h000, 9, 4'h1);
@@ -98,6 +105,7 @@ module mkImsic@L@Tb(Empty);
     chk("eidelivery does not affect topei", d.hart.topei, 32'h0003_0003);
     cw(8'h70, 7);
     cr(8'h70);  chk("eidelivery keeps 0 when 7 is written", rv, 0);
+    @BYPASS_CHECK@
     cw(8'h70, 1);
     chk("eidelivery 1 raises meip with 3 pending", zeroExtend(pack(d.hart.meip)), 1);
 
@@ -118,12 +126,12 @@ module mkImsic@L@Tb(Empty);
     cr(8'h73);  chk("reserved select 0x73 reads zero", rv, 0);
     cw(8'h80, 1);
     cr(8'h80);  chk("bit 0 of eip0 is read-only zero", rv, 0);
-    cw(8'h82, 32'hFFFF_FFFF);
-    cr(8'h82);  chk("eip2 does not exist with 63 identities", rv, 0);
-    cw(8'hC1, 32'hFFFF_FFFF);
-    cr(8'hC1);  chk("eie1 holds identities 32 to 63", rv, 32'hFFFF_FFFF);
-    cw(8'h81, 32'h8000_0000);
-    chk("identity 63 pending and enabled is reported", d.hart.topei, 32'h003F_003F);
+    cw(@OOB_EIP_SEL@, 32'hFFFF_FFFF);
+    cr(@OOB_EIP_SEL@); chk("out-of-range eip word reads zero", rv, 0);
+    cw(@TOP_EIE_SEL@, 32'hFFFF_FFFF);
+    cr(@TOP_EIE_SEL@); chk("top eie word holds upper identities", rv, 32'hFFFF_FFFF);
+    cw(@TOP_EIP_SEL@, 32'h8000_0000);
+    chk("top identity pending and enabled is reported", d.hart.topei, @TOP_VAL@);
   endseq;
 
   FSM fsm <- mkFSM(test);
@@ -152,6 +160,16 @@ endmodule
 endpackage
 '''
 
-(out / f"Imsic{label}Tb.bsv").write_text(TEMPLATE.replace("@L@", label).replace("@VERDICT@", verdict),
-                                         encoding="utf-8")
-print(f"  imsic 行为测试台就位：63 个号，标签 {label or '（空）'}")
+txt = (TEMPLATE.replace("@L@", label)
+       .replace("@IDS@", str(ids))
+       .replace("@IDS_PLUS_1@", str(ids + 1))
+       .replace("@BYPASS@", "True" if plic_bypass else "False")
+       .replace("@BYPASS_CHECK@", bypass_check)
+       .replace("@TOP_EIP_SEL@", top_eip_sel)
+       .replace("@TOP_EIE_SEL@", top_eie_sel)
+       .replace("@OOB_EIP_SEL@", oob_eip_sel)
+       .replace("@TOP_VAL@", top_val)
+       .replace("@VERDICT@", verdict))
+
+(out / f"Imsic{label}Tb.bsv").write_text(txt, encoding="utf-8")
+print(f"  imsic tb ready: ids={ids} plicBypass={plic_bypass}")
