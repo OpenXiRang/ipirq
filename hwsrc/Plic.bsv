@@ -6,10 +6,15 @@ import RegIf::*;
 import PlicRegs::*;
 import Prio::*;
 
+function Reg#(t) roReg(t init) = interface Reg;
+  method t _read = init;
+  method Action _write(t _) = noAction;
+endinterface;
+
 // 本包不认识任何总线：对外只给中立的 RegIf，接哪种总线由 wrap 或装配决定。
-// 本版只做 PLIC 本体：AIA 的 APLIC 与 IMSIC 是另一套寄存器布局，住在 imsic 仓。
 typedef struct {
-  Bit#(0) none;
+  Bool irqSet;
+  Bool edgeTrig;
 } PlicCfg;
 
 interface PlicPins#(numeric type sources);
@@ -31,80 +36,90 @@ module mkPlic#(PlicCfg cfg)(PlicIfc#(aw, dw, sources, contexts))
               Add#(_e, TLog#(TAdd#(contexts, 1)), 24),
               Add#(_f, sources, 64), Add#(1, _g, sources));
 
-  PlicRegsIfc#(aw, dw, sources, contexts) r <- mkPlicRegs;
+  PlicRegsIfc#(aw, dw, sources, contexts) r <- mkPlicRegs(
+      PlicRegsCfg { irqSet: cfg.irqSet, edgeTrig: cfg.edgeTrig });
 
   Wire#(Bit#(sources)) srcIn <- mkBypassWire;
-  // 领走还没做完的源要屏蔽掉，否则同一个中断会被反复领
   Reg#(Bit#(64)) inflight <- mkConfigReg(0);
-  // 每个上下文手上有哪些。软件写回来的号要对着它验——不是「最近领走的」，
-  // 因为抢占时手上不止一个；也不是使能位，那是总线写得动的存储，读它成环。
   Vector#(contexts, Reg#(Bit#(64))) held <- replicateM(mkConfigReg(0));
 
-  // 仲裁结果留一份同拍可读的影子。驱动 volatile 的规则要排在总线方法之前，
-  // 读软件脉冲的规则要排在之后——用 DWire 转手，次序就是
-  // 「publish -> 总线方法 -> apply」，一条直线，没有环。
-  //
-  // 用 ConfigReg 转手也不成环，但那样在途标记要两拍才生效，中间那一拍
-  // 同一个源会被领第二次。DWire 把窗口压到一拍：本拍发出去的号，
-  // 下一拍的仲裁就看不见了。
+  Reg#(Bit#(64)) swPend = roReg(0);
+  if (cfg.irqSet) swPend <- mkConfigReg(0);
+  Wire#(Maybe#(Bit#(32))) swSetLoW <- mkDWire(tagged Invalid);
+  Wire#(Maybe#(Bit#(32))) swSetHiW <- mkDWire(tagged Invalid);
+
+  Reg#(Bit#(64)) prevSrc = roReg(0);
+  Reg#(Bit#(64)) edgePend[2];
+  edgePend[0] = roReg(0);
+  edgePend[1] = roReg(0);
+  if (cfg.edgeTrig) begin
+    prevSrc <- mkConfigReg(0);
+    edgePend <- mkCReg(2, 0);
+  end
+
   Vector#(contexts, Wire#(Bit#(32))) best <- replicateM(mkDWire(0));
-  // 中断线打一拍。直接从 best 那根线上出的话，凡是「既驱动 src 又读 eip」的
-  // 规则都会与 publish 成环，publish 被丢掉——而组合直通 src 到中断输出
-  // 对时序也不是好事。
   Vector#(contexts, Reg#(Bool)) eipR <- replicateM(mkReg(False));
 
-  // 待决与使能的位图按**中断号**排，不按引脚号：手册 10.4 说「第 0 位代表并不
-  // 存在的 0 号源，硬连为零」，10.5 对使能同样。引脚 s 是中断号 s+1，所以整个
-  // 位图左移一位。优先级寄存器本来就是「下标 0 在偏移 4」，也就是 ID 1，不用动。
-  //
-  // 原来位图按引脚号排而 claim 交出的是号码，两边差一位：软件照规范去使能 ID 3，
-  // 实际使能的是 ID 4，而且待决的第 0 位不是零。**静默地错位。**
   function Bit#(64) idBits(Bit#(sources) v) = zeroExtend(v) << 1;
+  Bit#(64) validMask = ((64'h1 << valueOf(sources)) - 1) << 1;
 
-  // 仲裁只按优先级，**不看阈值**——规范写明「claim 不受阈值影响」，
-  // 还专门举了「把阈值拉满、改用轮询 claim」这个用法。阈值只挡通知。
-  //
-  // 折叠本身在 Prio.bs：起点为 0（优先级 0 永不中断），平局取编号小。
   function Vector#(contexts, Tuple2#(Bit#(32), Bit#(3)))
            arbitrate(Bit#(64) pend);
     function Tuple2#(Bit#(32), Bit#(3)) ctx(Integer c);
-      // 位图按中断号排，引脚 s 是 s+1 号
       function Bool live(Integer s) = pend[s + 1] == 1 && r.enable[c][s + 1] == 1;
       return highest(genWith(live), r.prio);
     endfunction
     return genWith(ctx);
   endfunction
 
+  Bit#(8) src8 = fromInteger(valueOf(sources));
+  Bit#(8) ctx8 = fromInteger(valueOf(contexts));
+  rule drive_id;
+    r.arch_id_in(32'h0600_0011);
+    r.cap_in({ 14'h0, pack(cfg.edgeTrig), pack(cfg.irqSet), ctx8, src8 });
+    r.version_in(32'h0001_0000);
+  endrule
+
   rule publish;
-    Bit#(64) pend = idBits(srcIn) & ~inflight;
+    Bit#(64) rawSrc = idBits(srcIn);
+    Bit#(64) srcEff = rawSrc;
+    if (cfg.edgeTrig) begin
+      Bit#(64) tm = { r.trig_mode_hi, r.trig_mode_lo };
+      Bit#(64) rise = rawSrc & ~prevSrc;
+      Bit#(64) nextEdge = (edgePend[0] | rise) & validMask;
+      prevSrc <= rawSrc;
+      edgePend[0] <= nextEdge;
+      srcEff = (rawSrc & ~tm) | (nextEdge & tm);
+    end
+    Bit#(64) pend = (srcEff | swPend) & ~inflight & validMask;
     let b = arbitrate(pend);
     Vector#(contexts, Bit#(32)) ids = map(tpl_1, b);
     r.pending_in(pend);
     r.claim_in(ids);
     for (Integer c = 0; c < valueOf(contexts); c = c + 1) begin
       best[c] <= tpl_1(b[c]);
-      // 通知才看阈值：「屏蔽优先级小于等于阈值的中断」。赢家都过不了阈值，
-      // 比它低的更过不了，所以判赢家一个就够。
       eipR[c] <= tpl_1(b[c]) != 0 && tpl_2(b[c]) > r.thresh[c];
     end
   endrule
 
-  // 读走即在途，写回即放行。两件事写同一个寄存器，合在一条规则里定序。
-  //
-  // 放行的是**软件写回来的那个源号**，不是「这个上下文最近领走的那个」。
-  // 规范允许一个上下文在做完之前再领一次（高优先级抢占就是这么用的），
-  // 那时手上同时有两个，认「最近」就会把还没做完的那个放回去。
-  // 认不出来的号一律忽略，规范也是这么写的。
-  rule apply (r.claim_rd || r.claim_wr);
+  Bool hasSwSet = cfg.irqSet && (isValid(swSetLoW) || isValid(swSetHiW));
+  rule apply (r.claim_rd || r.claim_wr || hasSwSet);
+    Bit#(64) swNew = swPend;
+    if (cfg.irqSet) begin
+      if (swSetLoW matches tagged Valid .lo) swNew[31:0] = swNew[31:0] | lo;
+      if (swSetHiW matches tagged Valid .hi) swNew[63:32] = swNew[63:32] | hi;
+      swNew = swNew & validMask;
+    end
+
     if (r.claim_rd) begin
       let id = best[r.claim_rd_i];
       if (id != 0) begin
         inflight <= inflight | (64'h1 << id);
         held[r.claim_rd_i] <= held[r.claim_rd_i] | (64'h1 << id);
+        if (cfg.irqSet) swNew = swNew & ~(64'h1 << id);
+        if (cfg.edgeTrig) edgePend[1] <= edgePend[1] & ~(64'h1 << id);
       end
-    end else begin
-      // 认不出来的号一律静默忽略，规范也是这么写的——免得一个上下文
-      // 替别人把中断放回去。
+    end else if (r.claim_wr) begin
       Bit#(32) id = r.claim_wr_val;
       Bit#(64) h  = held[r.claim_wr_i];
       Bool ok = id != 0 && id <= fromInteger(valueOf(sources))
@@ -114,9 +129,26 @@ module mkPlic#(PlicCfg cfg)(PlicIfc#(aw, dw, sources, contexts))
         held[r.claim_wr_i] <= h & ~(64'h1 << id);
       end
     end
+
+    if (cfg.irqSet) swPend <= swNew;
   endrule
 
-  interface regs = r.regs;
+  interface RegIf regs;
+    method ActionValue#(RegRsp#(dw)) access(RegReq#(aw, dw) req);
+      Bit#(24) a = truncate(req.addr);
+      if (cfg.irqSet && req.write && a == 24'h001080) begin
+        swSetLoW <= tagged Valid truncate(req.wdata);
+        return RegRsp { rdata: 0, err: False };
+      end else if (cfg.irqSet && req.write && a == 24'h001084) begin
+        swSetHiW <= tagged Valid truncate(req.wdata);
+        return RegRsp { rdata: 0, err: False };
+      end else begin
+        let rsp <- r.regs.access(req);
+        return rsp;
+      end
+    endmethod
+  endinterface
+
   interface PlicPins pins;
     method Action src(Bit#(sources) v); srcIn._write(v); endmethod
   endinterface

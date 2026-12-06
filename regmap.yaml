@@ -9,15 +9,31 @@ regs:
     desc: priority per source
     array: { count: sources, stride: 4 }
     fields: [ { name: val, bits: "2:0", sw: rw, hw: r, reset: 0 } ]
-  # 手册 10.4：待决位按**中断号**排，第 0 位代表并不存在的 0 号源、硬连为零。
-  # 引脚 s 是中断号 s+1，所以 32 个源要用到第 32 位——一个字装不下，
-  # 规范本来也是「2 个 32 位字」。
   - name: pending
     offset: 0x001000
     desc: pending bits, driven by hardware, indexed by interrupt id
     width: 64
     fields: [ { name: val, width: 64, sw: r, hw: w, volatile: true } ]
-  # 手册 10.5：使能位与待决位排法相同，第 0 位同样是那个不存在的源
+  - name: pending_set_lo
+    offset: 0x001080
+    desc: software pending set bits 31..0 (write 1 to set)
+    feature: irqSet
+    fields: [ { name: val, width: 32, sw: w, hw: r, reset: 0 } ]
+  - name: pending_set_hi
+    offset: 0x001084
+    desc: software pending set bits 63..32 (write 1 to set)
+    feature: irqSet
+    fields: [ { name: val, width: 32, sw: w, hw: r, reset: 0 } ]
+  - name: trig_mode_lo
+    offset: 0x0010C0
+    desc: trigger mode bits 31..0 (0=level, 1=rising-edge)
+    feature: edgeTrig
+    fields: [ { name: val, width: 32, sw: rw, hw: r, reset: 0 } ]
+  - name: trig_mode_hi
+    offset: 0x0010C4
+    desc: trigger mode bits 63..32 (0=level, 1=rising-edge)
+    feature: edgeTrig
+    fields: [ { name: val, width: 32, sw: rw, hw: r, reset: 0 } ]
   - name: enable
     offset: 0x002000
     desc: enable bits per context, indexed by interrupt id
@@ -29,10 +45,21 @@ regs:
     desc: priority threshold per context
     array: { count: contexts, stride: 4096 }
     fields: [ { name: val, bits: "2:0", sw: rw, hw: r, reset: 0 } ]
-
   - name: claim
     offset: 0x200004
     desc: read claims the highest priority pending source, write completes it
     array: { count: contexts, stride: 4096 }
     fields:
       - { name: val, width: 32, sw: rw, hw: w, volatile: true, swacc: true, swmod: true, wrdata: true }
+  - name: arch_id
+    offset: 0x3FFFF4
+    desc: architecture identifier
+    fields: [ { name: val, width: 32, sw: r, hw: w, volatile: true } ]
+  - name: cap
+    offset: 0x3FFFF8
+    desc: hardware capability mask
+    fields: [ { name: val, width: 32, sw: r, hw: w, volatile: true } ]
+  - name: version
+    offset: 0x3FFFFC
+    desc: IP revision identifier
+    fields: [ { name: val, width: 32, sw: r, hw: w, volatile: true } ]
