@@ -1,4 +1,4 @@
-ip: plic
+ip: aplic
 contract: { aw: 24, dw: 32 }
 base: 0x0C000000
 size: 0x400000

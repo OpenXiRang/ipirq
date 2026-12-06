@@ -1,4 +1,4 @@
-"""plic behavior testbench generator."""
+"""plic behavior testbench generator (supports both mode=plic and mode=aplic)."""
 import json
 import pathlib
 import sys
@@ -10,9 +10,194 @@ label = cfg.get("label", "")
 k = cfg.get("knobs", {})
 nsrc = int(k.get("sources", 32))
 nctx = int(k.get("contexts", 2))
+mode = str(k.get("mode", "aplic"))
+aplic_msi = bool(k.get("aplicMsi", False))
 irq_set = bool(k.get("irqSet", False))
 edge_trig = bool(k.get("edgeTrig", False))
 
+if mode == "aplic":
+    cap_val = nsrc | (nctx << 8) | (1 << 18) | ((1 if aplic_msi else 0) << 19)
+    pair = nsrc >= 2
+    hi_id = min(nsrc, 2)
+    msi_tests = ('''
+    // MSI delivery test (mode=aplic, aplicMsi=True)
+    wr(24'h001BC0, 32'h2400_0000); // mmsiaddrcfg
+    wr(24'h000000, 32'h0000_0104); // IE=1, DM=1 (MSI mode)
+    wr(24'h000004, 32'h0000_0001); // source 1 detached
+    wr(24'h003004, 32'h0004_0005); // target[1]: hart=1, eiid=5
+    wr(24'h001EDC, 1);             // enable source 1
+    wr(24'h002000, 1);             // setipnum_le = 1
+    repeat (6) noAction;
+    action
+      if (!sawMsi || lastMsiAddr != 32'h2400_1000 || lastMsiData != 32'h0000_0005) begin
+        $display("FAIL aplic MSI saw=%0d addr=%08h data=%08h", sawMsi, lastMsiAddr, lastMsiData);
+        bad <= True;
+      end
+    endaction
+    // Runtime fallback back to Direct mode (DM=0)
+    wr(24'h000000, 32'h0000_0100); // IE=1, DM=0
+    wr(24'h003004, 32'h0000_0002); // hart=0, prio=2
+    wr(24'h001CDC, 1);             // trigger source 1
+    repeat (3) noAction;
+    action
+      if (p.eip[0] != 1) begin
+        $display("FAIL aplic runtime fallback DM=0 did not assert eip[0]");
+        bad <= True;
+      end
+    endaction
+    action
+      let x <- p.regs.access(RegReq { addr: 24'h00401C, write: False, wdata: 0, wstrb: 4'hF });
+      if (x.rdata != 32'h0001_0002) begin
+        $display("FAIL aplic DM=0 fallback claimi got %08h, want 00010002", x.rdata);
+        bad <= True;
+      end
+    endaction
+''' if aplic_msi else '''
+    // DM=1 must be ignored when aplicMsi=False
+    wr(24'h000000, 32'h0000_0104);
+    rdCheck(24'h000000, 32'h8000_0100);
+''')
+
+    pair_tests = (f'''
+    // Priority & tie-break: source 1 prio=3, source {hi_id} prio=2 (lower number wins!)
+    wr(24'h000004, 6); // source 1 Level1
+    wr(24'h{4 * hi_id:06X}, 6); // source {hi_id} Level1
+    wr(24'h003004, 32'h0000_0003);
+    wr(24'h{0x3000 + 4 * hi_id:06X}, 32'h0000_0002);
+    wr(24'h001E00, 32'h{(1 << 1) | (1 << hi_id):08X});
+    src <= {nsrc}'h{(1 << 0) | (1 << (hi_id - 1)):X};
+    repeat (3) noAction;
+    rdCheck(24'h004018, 32'h{hi_id:04X}_0002);
+    // Threshold=2 hides prio=2 (must be strictly < threshold)
+    wr(24'h004008, 2);
+    repeat (2) noAction;
+    action
+      if (p.eip[0] != 0) begin
+        $display("FAIL aplic threshold=2 did not mask prio=2");
+        bad <= True;
+      end
+    endaction
+    wr(24'h004008, 0);
+    src <= 0;
+    wr(24'h001F00, 32'hFFFFFFFF);
+    wr(24'h000004, 0);
+    wr(24'h{4 * hi_id:06X}, 0);
+''' if pair else "")
+
+    txt = f'''package Aplic{label}Tb;
+
+import StmtFSM::*;
+import RegIf::*;
+import Aplic::*;
+
+(* synthesize *)
+module mkAplic{label}Tb(Empty);
+  AplicIfc#(24, 32, {nsrc}, {nctx}) p <- mkAplic(AplicCfg {{
+      mode: "aplic",
+      aplicMsi: {"True" if aplic_msi else "False"},
+      irqSet: False,
+      edgeTrig: False }});
+
+  Reg#(Bool) bad <- mkReg(False);
+  Reg#(Bit#({nsrc})) src <- mkReg(0);
+  Reg#(Bool) sawMsi <- mkReg(False);
+  Reg#(Bit#(32)) lastMsiAddr <- mkReg(0);
+  Reg#(Bit#(32)) lastMsiData <- mkReg(0);
+  Reg#(Bit#(32)) cyc <- mkReg(0);
+
+  rule drivePins;
+    p.pins.src(src);
+    p.msi.ready(True);
+    if (p.msi.valid) begin
+      sawMsi <= True;
+      lastMsiAddr <= p.msi.req.addr;
+      lastMsiData <= p.msi.req.wdata;
+      p.msi.resp(True, RegRsp {{ rdata: 0, err: False }});
+    end else begin
+      p.msi.resp(False, RegRsp {{ rdata: 0, err: False }});
+    end
+  endrule
+
+  rule timeout;
+    cyc <= cyc + 1;
+    if (cyc > 20000) begin
+      $display("TIMEOUT");
+      $finish(1);
+    end
+  endrule
+
+  function Stmt wr(Bit#(24) a, Bit#(32) d);
+    return (seq action
+      let _ <- p.regs.access(RegReq {{ addr: a, write: True, wdata: d, wstrb: 4'hF }});
+    endaction endseq);
+  endfunction
+
+  function Stmt rdCheck(Bit#(24) a, Bit#(32) exp);
+    return (seq action
+      let x <- p.regs.access(RegReq {{ addr: a, write: False, wdata: 0, wstrb: 4'hF }});
+      if (x.rdata != exp) begin
+        $display("FAIL rd %06h got %08h want %08h", a, x.rdata, exp);
+        bad <= True;
+      end
+    endaction endseq);
+  endfunction
+
+  Stmt test = seq
+    // IDs
+    rdCheck(24'h3FFFF4, 32'h0600_0011);
+    rdCheck(24'h3FFFF8, 32'h{cap_val:08X});
+    rdCheck(24'h3FFFFC, 32'h0001_0000);
+
+    // domaincfg & Direct IDC delivery
+    rdCheck(24'h000000, 32'h8000_0000);
+    wr(24'h000000, 32'h0000_0100); // IE=1, DM=0
+    wr(24'h004000, 1); // idelivery[0] = 1
+    wr(24'h004008, 0); // ithreshold[0] = 0
+    wr(24'h000004, 4); // source 1 Edge1
+    wr(24'h003004, 32'h0000_0003); // hart=0, prio=3
+    wr(24'h001EDC, 1); // enable source 1
+    src <= 1;
+    repeat (2) noAction;
+    src <= 0;
+    repeat (2) noAction;
+    action
+      if (p.eip[0] != 1) begin
+        $display("FAIL aplic direct edge1 did not raise eip[0]");
+        bad <= True;
+      end
+    endaction
+    rdCheck(24'h004018, 32'h0001_0003); // topi
+    rdCheck(24'h00401C, 32'h0001_0003); // claimi clears pending
+    repeat (2) noAction;
+    action
+      if (p.eip[0] != 0) begin
+        $display("FAIL aplic claimi did not clear eip[0]");
+        bad <= True;
+      end
+    endaction
+    wr(24'h000004, 0);
+
+    {pair_tests}
+    {msi_tests}
+  endseq;
+
+  FSM fsm <- mkFSM(test);
+  Reg#(Bool) started <- mkReg(False);
+  rule go (!started); started <= True; fsm.start; endrule
+  rule fin (started && fsm.done);
+    if (bad) $display("FAILED");
+    else $display("PASS plic (aplic): sources={nsrc} contexts={nctx} aplicMsi={aplic_msi}");
+    $finish(bad ? 1 : 0);
+  endrule
+endmodule
+
+endpackage
+'''
+    (out / f"Aplic{label}Tb.bsv").write_text(txt, encoding="utf-8")
+    print(f"  aplic tb ready: mode=aplic sources={nsrc} contexts={nctx} aplicMsi={aplic_msi}")
+    sys.exit(0)
+
+# mode == "plic"
 cap_val = nsrc | (nctx << 8) | ((1 if irq_set else 0) << 16) | ((1 if edge_trig else 0) << 17)
 
 NL = chr(10)
@@ -97,11 +282,11 @@ edge_trig_rules = (f'''
   endrule
 ''' if edge_trig else "")
 
-txt = f'''package Plic{label}Tb;
+txt = f'''package Aplic{label}Tb;
 
 import ConfigReg::*;
 import RegIf::*;
-import Plic::*;
+import Aplic::*;
 
 function Bit#(24) prioAt(Integer s) = fromInteger(4 + 4 * s);
 Bit#(24) rEN0    = 24'h002000;
@@ -115,8 +300,10 @@ typedef enum {{ Ids, IdsChk, IdsEnd,
   Phase deriving (Bits, Eq);
 
 (* synthesize *)
-module mkPlic{label}Tb(Empty);
-  PlicIfc#(24, 32, {nsrc}, {nctx}) p <- mkPlic(PlicCfg {{
+module mkAplic{label}Tb(Empty);
+  AplicIfc#(24, 32, {nsrc}, {nctx}) p <- mkAplic(AplicCfg {{
+      mode: "plic",
+      aplicMsi: False,
       irqSet: {"True" if irq_set else "False"},
       edgeTrig: {"True" if edge_trig else "False"} }});
 
@@ -133,6 +320,8 @@ module mkPlic{label}Tb(Empty);
 
   rule pins;
     p.pins.src(src);
+    p.msi.ready(False);
+    p.msi.resp(False, RegRsp {{ rdata: 0, err: False }});
     if (p.eip[0] == 1) sawEip <= True;
     eipNow <= p.eip[0] == 1;
   endrule
@@ -336,5 +525,5 @@ endmodule
 
 endpackage
 '''
-(out / f"Plic{label}Tb.bsv").write_text(txt, encoding="utf-8")
-print(f"  plic tb ready: sources={nsrc} contexts={nctx} irqSet={irq_set} edgeTrig={edge_trig}")
+(out / f"Aplic{label}Tb.bsv").write_text(txt, encoding="utf-8")
+print(f"  aplic tb ready: mode=plic sources={nsrc} contexts={nctx} irqSet={irq_set} edgeTrig={edge_trig}")

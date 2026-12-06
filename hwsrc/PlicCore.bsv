@@ -1,9 +1,10 @@
-package Plic;
+package PlicCore;
 
 import Vector::*;
 import ConfigReg::*;
 import RegIf::*;
-import PlicRegs::*;
+import AplicRegs::*;
+import AplicTypes::*;
 import Prio::*;
 
 function Reg#(t) roReg(t init) = interface Reg;
@@ -11,33 +12,14 @@ function Reg#(t) roReg(t init) = interface Reg;
   method Action _write(t _) = noAction;
 endinterface;
 
-// 本包不认识任何总线：对外只给中立的 RegIf，接哪种总线由 wrap 或装配决定。
-typedef struct {
-  Bool irqSet;
-  Bool edgeTrig;
-} PlicCfg;
-
-interface PlicPins#(numeric type sources);
-  (* always_ready, always_enabled, prefix = "" *)
-  method Action src((* port = "irq_in" *) Bit#(sources) v);
-endinterface
-
-interface PlicIfc#(numeric type aw, numeric type dw,
-                   numeric type sources, numeric type contexts);
-  interface RegIf#(aw, dw) regs;
-  interface PlicPins#(sources) pins;
-  (* always_ready *) method Bit#(contexts) eip;
-endinterface
-
-// 源数上限 63：待决与使能按中断号排在两个 32 位字里，第 0 位不是源（手册 10.4）
-module mkPlic#(PlicCfg cfg)(PlicIfc#(aw, dw, sources, contexts))
+module mkPlicCore#(AplicCfg cfg)(AplicIfc#(aw, dw, sources, contexts))
     provisos (Mul#(TDiv#(dw, 8), 8, dw), Add#(_a, 24, aw), Add#(_b, 3, dw),
               Add#(_c, 32, dw), Add#(_d, sources, 63),
               Add#(_e, TLog#(TAdd#(contexts, 1)), 24),
               Add#(_f, sources, 64), Add#(1, _g, sources));
 
-  PlicRegsIfc#(aw, dw, sources, contexts) r <- mkPlicRegs(
-      PlicRegsCfg { irqSet: cfg.irqSet, edgeTrig: cfg.edgeTrig });
+  AplicRegsIfc#(aw, dw, sources, contexts) r <- mkAplicRegs(
+      AplicRegsCfg { irqSet: cfg.irqSet, edgeTrig: cfg.edgeTrig });
 
   Wire#(Bit#(sources)) srcIn <- mkBypassWire;
   Reg#(Bit#(64)) inflight <- mkConfigReg(0);
@@ -76,7 +58,7 @@ module mkPlic#(PlicCfg cfg)(PlicIfc#(aw, dw, sources, contexts))
   Bit#(8) ctx8 = fromInteger(valueOf(contexts));
   rule drive_id;
     r.arch_id_in(32'h0600_0011);
-    r.cap_in({ 14'h0, pack(cfg.edgeTrig), pack(cfg.irqSet), ctx8, src8 });
+    r.cap_in({ 12'h0, 1'b0, 1'b0, pack(cfg.edgeTrig), pack(cfg.irqSet), ctx8, src8 });
     r.version_in(32'h0001_0000);
   endrule
 
@@ -149,9 +131,17 @@ module mkPlic#(PlicCfg cfg)(PlicIfc#(aw, dw, sources, contexts))
     endmethod
   endinterface
 
-  interface PlicPins pins;
+  interface AplicPins pins;
     method Action src(Bit#(sources) v); srcIn._write(v); endmethod
   endinterface
+
+  interface RegManager msi;
+    method Bool valid = False;
+    method RegReq#(32, 32) req = RegReq { addr: 0, write: False, wdata: 0, wstrb: 0 };
+    method Action ready(Bool _) = noAction;
+    method Action resp(Bool _, RegRsp#(32) __) = noAction;
+  endinterface
+
   method Bit#(contexts) eip;
     Bit#(contexts) o = 0;
     for (Integer c = 0; c < valueOf(contexts); c = c + 1)
