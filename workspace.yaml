@@ -1,0 +1,9 @@
+xirang-workspace: 1
+members:
+  - packages/aclint
+  - packages/aplic
+  - packages/imsic
+  - packages/gic
+  - packages/apic
+  - packages/lpic
+  - packages/evunit
