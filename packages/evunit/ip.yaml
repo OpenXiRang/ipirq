@@ -1,0 +1,63 @@
+name: evunit
+version: 0.1.0
+spec: '0.3'
+kind: ip
+lang:
+- bsv
+- bh
+identity:
+  slug: evunit-xirang-bsv
+  display_name: PULP Event Unit and Hardware Barrier
+  summary: Multi-core masked event dispatcher and hardware synchronization barrier in BSV and BH.
+  category: intc
+  subcategories:
+  - barrier
+  - pulp
+  ip_family: evunit
+  integration_profile:
+  - apb4-slave
+  maturity: simulated
+contract:
+  version: 1
+  ctrl:
+    shape: flat
+    aw: 8
+    dw: 32
+  irq:
+  - name: irq
+    kind: level
+params:
+  cores:
+    type: int
+    default: 4
+    range: [2, 8]
+features:
+  hwBarrier:
+    type: bool
+    default: true
+    desc: Enable hardware multi-core barrier synchronization
+test:
+  unused:
+  - ev_trig_wr
+  - ev_trig_wr_val
+  - ev_clr_wr
+  - ev_clr_wr_val
+  - bar_arrive_wr
+  - bar_arrive_wr_val
+  extra:
+  - cores: 2
+    hwBarrier: false
+  - cores: 8
+    hwBarrier: true
+emit:
+- kind: bsv
+  package: Evunit
+  module: mkEvunit
+  config_type: EvunitCfg
+  interface: EvunitIfc
+  ctrl: regs
+- kind: verilog-flat
+  bus: apb4
+deps:
+  hwcore: ^0.1
+  amba: ^0.1

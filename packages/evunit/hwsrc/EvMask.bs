@@ -1,0 +1,19 @@
+package EvMask(
+  pendingMasked,
+  popCount8,
+  barrierMet
+) where
+
+import qualified List
+
+pendingMasked :: Bit 32 -> Bit 32 -> Bit 32
+pendingMasked pend mask = pend & mask
+
+popCount8 :: Bit 8 -> Bit 8
+popCount8 m =
+  List.foldl (\ acc i -> acc + (if m[i:i] == 1 then 1 else 0)) 0 (List.upto 0 7)
+
+barrierMet :: Bit 8 -> Bit 8 -> Bool
+barrierMet arrivedMask thresh =
+  let th :: Bit 8 = if thresh == 0 then 1 else thresh
+  in (popCount8 arrivedMask) >= th
