@@ -1,0 +1,105 @@
+name: aplic
+version: 0.1.0
+spec: '0.3'
+kind: ip
+lang:
+- bsv
+- bh
+identity:
+  slug: aplic-tapeout-bsv
+  display_name: Advanced platform interrupt controller
+  summary: AIA APLIC (Direct and MSI delivery) with one-click fallback to legacy PLIC.
+  category: peripheral
+  subcategories:
+  - interrupt
+  ip_family: aplic
+  integration_profile:
+  - apb4-slave
+  maturity: simulated
+contract:
+  version: 1
+  ctrl:
+    shape: flat
+    aw: 24
+    dw: 32
+  irq:
+  - name: eip
+    kind: level
+    width: contexts
+params:
+  sources:
+    type: int
+    default: 32
+    range:
+    - 1
+    - 63
+    desc: 中断源数。待决与使能按中断号排在两个 32 位字里，第 0 位不是源，所以最多 63 个。
+  contexts:
+    type: int
+    default: 2
+    range:
+    - 1
+    - 16
+features:
+  mode:
+    type: choice
+    values:
+    - aplic
+    - plic
+    default: aplic
+  aplicMsi:
+    type: bool
+    default: false
+  irqSet:
+    type: bool
+    default: false
+  edgeTrig:
+    type: bool
+    default: false
+profiles:
+  by: mode
+  sets:
+    aplic:
+      aplicMsi: false
+      irqSet: false
+      edgeTrig: false
+    plic:
+      aplicMsi: false
+test:
+  unused:
+  - pending_set_lo
+  - pending_set_hi
+  extra:
+  - sources: 32
+    contexts: 2
+    mode: aplic
+    aplicMsi: true
+  - sources: 32
+    contexts: 2
+    mode: plic
+    irqSet: true
+    edgeTrig: true
+emit:
+- kind: bsv
+  package: Aplic
+  module: mkAplic
+  config_type: AplicCfg
+  interface: AplicIfc
+  ctrl: regs
+  pins:
+  - name: pins
+    type: AplicPins
+    targs:
+    - sources
+  - name: msi
+    type: RegManager
+    targs:
+    - 32
+    - 32
+    when:
+      aplicMsi: true
+- kind: verilog-flat
+  bus: apb4
+deps:
+  hwcore: ^0.1
+  amba: ^0.1
