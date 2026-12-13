@@ -1,0 +1,11 @@
+package LpicPrio(
+  lpicBestId
+) where
+
+import qualified List
+
+lpicBestId :: Bit 32 -> Integer -> Bit 32
+lpicBestId activePic nSrc =
+  case List.find (\ i -> activePic[i:i] == 1) (List.upto 0 (nSrc - 1)) of
+    Just i  -> fromInteger i
+    Nothing -> 0xFFFFFFFF

@@ -1,0 +1,74 @@
+name: lpic
+version: 0.1.0
+spec: '0.3'
+kind: ip
+lang:
+- bsv
+- bh
+identity:
+  slug: lpic-xirang-bsv
+  display_name: LoongArch PCH-PIC and IPI Controller
+  summary: LoongArch LS7A PCH-PIC and MailSend IPI interrupt controller with polarity, edge/level, and mask registers.
+  category: interrupt
+  subcategories:
+  - loongarch
+  - lpic
+  ip_family: lpic
+  integration_profile:
+  - apb4-slave
+  maturity: simulated
+contract:
+  version: 1
+  ctrl:
+    shape: flat
+    aw: 8
+    dw: 32
+  irq:
+  - name: irq
+    kind: level
+    width: harts
+params:
+  sources:
+    type: int
+    default: 32
+    range:
+    - 16
+    - 32
+    desc: External IRQ input count
+  harts:
+    type: int
+    default: 2
+    range:
+    - 1
+    - 4
+    desc: Number of LoongArch hart IRQ outputs
+features:
+  ipi:
+    type: bool
+    default: true
+    desc: Enable per-hart MailSend IPI and mailbox registers
+test:
+  extra:
+  - sources: 32
+    harts: 4
+    ipi: true
+  - sources: 16
+    harts: 1
+    ipi: false
+emit:
+- kind: bsv
+  package: Lpic
+  module: mkLpic
+  config_type: LpicCfg
+  interface: LpicIfc
+  ctrl: regs
+  pins:
+  - name: pins
+    type: LpicPins
+    targs:
+    - sources
+- kind: verilog-flat
+  bus: apb4
+deps:
+  hwcore: ^0.1
+  amba: ^0.1
