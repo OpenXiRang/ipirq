@@ -16,7 +16,7 @@ identity:
   ip_family: aplic
   integration_profile:
   - apb4-slave
-  maturity: simulated
+  maturity: formal
 contract:
   version: 1
   ctrl:
@@ -105,3 +105,10 @@ profiles:
       edgeTrig: false
     plic:
       aplicMsi: false
+sched:
+  sigma:
+    ctrl:
+      req_to_rdy: false
+      req_to_rsp: true
+      rdy_to_req: false
+      rsp_to_req: false
