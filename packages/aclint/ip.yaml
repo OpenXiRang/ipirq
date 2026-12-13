@@ -1,0 +1,83 @@
+name: aclint
+version: 0.1.0
+spec: '0.3'
+kind: ip
+lang: bsv
+identity:
+  slug: aclint-tapeout-bsv
+  display_name: Core-local interrupts and timer
+  summary: CLINT and ACLINT from one module, with optional mtime pause control and self-discovery IDs.
+  category: peripheral
+  subcategories:
+  - timer
+  - interrupt
+  ip_family: clint
+  integration_profile:
+  - apb4-slave
+  maturity: simulated
+contract:
+  version: 1
+  ctrl:
+    shape: flat
+    aw: 16
+    dw: 32
+  irq:
+  - name: msip
+    kind: level
+    width: harts
+  - name: mtip
+    kind: level
+    width: harts
+  - name: setssip
+    kind: pulse
+    width: harts
+params:
+  harts:
+    type: int
+    default: 1
+    range:
+    - 1
+    - 8
+features:
+  profile:
+    type: choice
+    values:
+    - clint
+    - aclint
+    default: clint
+  ssip:
+    type: bool
+    default: false
+  mtimePause:
+    type: bool
+    default: false
+profiles:
+  by: profile
+  sets:
+    clint:
+      ssip: false
+      mtimePause: false
+    aclint:
+      ssip: true
+      mtimePause: false
+test:
+  extra:
+  - harts: 2
+    profile: aclint
+    ssip: true
+    mtimePause: true
+emit:
+- kind: bsv
+  package: Aclint
+  module: mkAclint
+  config_type: AclintCfg
+  interface: AclintIfc
+  ctrl: regs
+  pins:
+  - name: pins
+    type: AclintPins
+- kind: verilog-flat
+  bus: apb4
+deps:
+  hwcore: ^0.1
+  amba: ^0.1

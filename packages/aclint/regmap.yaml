@@ -1,0 +1,51 @@
+ip: aclint
+contract: { aw: 16, dw: 32 }
+base: 0x02000000
+size: 0x10000
+params: [harts]
+regs:
+  - name: msip
+    offset: 0x0000
+    desc: machine software interrupt pending, one per hart
+    array: { count: harts, stride: 4 }
+    fields:
+      - { name: val, bits: "0:0", sw: rw, hw: r, reset: 0 }
+  - name: mtimecmp
+    offset: 0x4000
+    desc: machine timer compare, 64 bits, one per hart
+    array: { count: harts, stride: 8 }
+    width: 64
+    fields:
+      - { name: val, width: 64, sw: rw, hw: r, reset: 0xFFFFFFFFFFFFFFFF }
+  - name: mtime
+    offset: 0xBFF8
+    desc: machine time counter, 64 bits, shared
+    width: 64
+    atomic: latch-on-low
+    fields:
+      - { name: val, width: 64, sw: rw, hw: rw, reset: 0 }
+  - name: setssip
+    offset: 0xC000
+    desc: set supervisor software interrupt, write one to send an edge
+    feature: ssip
+    array: { count: harts, stride: 4 }
+    fields:
+      - { name: val, bits: "0:0", sw: w, hw: na, swmod: true, wrdata: true }
+  - name: mtime_ctrl
+    offset: 0xC100
+    desc: mtime pause control
+    feature: mtimePause
+    fields:
+      - { name: stop, bits: "0:0", sw: rw, hw: r, reset: 0 }
+  - name: arch_id
+    offset: 0xFFF4
+    desc: architecture identifier
+    fields: [ { name: val, width: 32, sw: r, hw: w, volatile: true } ]
+  - name: cap
+    offset: 0xFFF8
+    desc: hardware capability mask
+    fields: [ { name: val, width: 32, sw: r, hw: w, volatile: true } ]
+  - name: version
+    offset: 0xFFFC
+    desc: IP revision identifier
+    fields: [ { name: val, width: 32, sw: r, hw: w, volatile: true } ]
