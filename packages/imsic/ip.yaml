@@ -1,0 +1,53 @@
+name: imsic
+version: 0.1.0
+spec: '0.3'
+kind: ip
+lang:
+- bsv
+- bh
+identity:
+  slug: imsic-tapeout-bsv
+  display_name: Incoming MSI controller
+  summary: The machine-level interrupt file of the RISC-V Advanced Interrupt Architecture, one per hart.
+  category: interrupt
+  subcategories:
+  - riscv
+  ip_family: imsic
+  integration_profile:
+  - apb4-slave
+  maturity: simulated
+contract:
+  version: 1
+  ctrl:
+    shape: flat
+    aw: 12
+    dw: 32
+features:
+  ids:
+    type: choice
+    values:
+    - 63
+    - 127
+    - 255
+    default: 63
+  plicBypass:
+    type: bool
+    default: false
+test:
+  extra:
+  - ids: 255
+    plicBypass: true
+emit:
+- kind: bsv
+  package: Imsic
+  module: mkImsic
+  config_type: ImsicCfg
+  interface: ImsicIfc
+  pins:
+  - name: hart
+    type: ImsicHart
+- kind: verilog-flat
+  bus: apb4
+deps:
+  hwcore: ^0.1
+  amba: ^0.1
