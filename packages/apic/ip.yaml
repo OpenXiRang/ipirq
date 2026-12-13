@@ -1,14 +1,16 @@
 name: apic
 version: 0.1.0
-spec: '0.3'
+spec: '2.0'
 kind: ip
+layer: L4
 lang:
 - bsv
 - bh
 identity:
   slug: apic-xirang-bsv
   display_name: x86 APIC / IOAPIC / PIC8259 Interrupt Controller
-  summary: Multi-mode x86 interrupt controller supporting IOAPIC, dual-phase 8259A PIC, and Local APIC with LVT timer.
+  summary: Multi-mode x86 interrupt controller supporting IOAPIC, dual-phase 8259A
+    PIC, and Local APIC with LVT timer.
   category: interrupt
   subcategories:
   - x86
@@ -66,5 +68,6 @@ emit:
 - kind: verilog-flat
   bus: apb4
 deps:
-  hwcore: ^0.1
+  xrabi: ^0.1
+dev_deps:
   amba: ^0.1

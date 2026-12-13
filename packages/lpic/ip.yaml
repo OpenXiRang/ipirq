@@ -1,14 +1,16 @@
 name: lpic
 version: 0.1.0
-spec: '0.3'
+spec: '2.0'
 kind: ip
+layer: L4
 lang:
 - bsv
 - bh
 identity:
   slug: lpic-xirang-bsv
   display_name: LoongArch PCH-PIC and IPI Controller
-  summary: LoongArch LS7A PCH-PIC and MailSend IPI interrupt controller with polarity, edge/level, and mask registers.
+  summary: LoongArch LS7A PCH-PIC and MailSend IPI interrupt controller with polarity,
+    edge/level, and mask registers.
   category: interrupt
   subcategories:
   - loongarch
@@ -70,5 +72,6 @@ emit:
 - kind: verilog-flat
   bus: apb4
 deps:
-  hwcore: ^0.1
+  xrabi: ^0.1
+dev_deps:
   amba: ^0.1

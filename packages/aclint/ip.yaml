@@ -1,12 +1,14 @@
 name: aclint
 version: 0.1.0
-spec: '0.3'
+spec: '2.0'
 kind: ip
+layer: L4
 lang: bsv
 identity:
-  slug: aclint-tapeout-bsv
+  slug: aclint-openxirang-bsv
   display_name: Core-local interrupts and timer
-  summary: CLINT and ACLINT from one module, with optional mtime pause control and self-discovery IDs.
+  summary: CLINT and ACLINT from one module, with optional mtime pause control and
+    self-discovery IDs.
   category: peripheral
   subcategories:
   - timer
@@ -51,15 +53,6 @@ features:
   mtimePause:
     type: bool
     default: false
-profiles:
-  by: profile
-  sets:
-    clint:
-      ssip: false
-      mtimePause: false
-    aclint:
-      ssip: true
-      mtimePause: false
 test:
   extra:
   - harts: 2
@@ -79,5 +72,15 @@ emit:
 - kind: verilog-flat
   bus: apb4
 deps:
-  hwcore: ^0.1
+  xrabi: ^0.1
+dev_deps:
   amba: ^0.1
+profiles:
+  by: profile
+  sets:
+    clint:
+      ssip: false
+      mtimePause: false
+    aclint:
+      ssip: true
+      mtimePause: false
